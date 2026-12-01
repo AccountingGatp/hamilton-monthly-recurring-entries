@@ -13,7 +13,11 @@ REVIEW_FIELDS = [
 ]
 DRAFT_FIELDS = [
     "Draft ID", "Proposed Date", "Property", "Account", "Account Name", "Description",
-    "Debit", "Credit", "Basis", "Book", "Prior Journal ID", "Schedule Tab", "Schedule Row",
+    "Debit", "Credit", "Basis", "Book", "Source Journal ID", "Schedule Tab", "Schedule Row",
+]
+POSTED_FIELDS = [
+    "Journal ID", "Posting Date", "Property", "Account", "Account Name", "Description",
+    "Debit", "Credit", "Basis", "Book", "Schedule Tab", "Schedule Row",
 ]
 ACTIVITY_FIELDS = [
     "Journal ID", "Date", "Property", "Account", "Debit", "Credit", "Memo",
@@ -53,7 +57,7 @@ def to_csv(headers, rows):
 
 
 def save_result(path, result):
-    details, rows, drafts, activity, months = result
+    details, rows, drafts, activity, months, posted = result
     summary = list(details.items()) + sorted(Counter(row[0] for row in rows).items())
     exports = {
         "Summary.csv": to_csv(["Check", "Result"], summary),
@@ -61,6 +65,8 @@ def save_result(path, result):
         "Recurring_Review.csv": to_csv(REVIEW_FIELDS, rows),
         "Journal_Activity.csv": to_csv(ACTIVITY_FIELDS, activity),
     }
+    if posted:
+        exports["Posted_Recurring_Journal_Lines.csv"] = to_csv(POSTED_FIELDS, posted)
     if drafts:
         exports["Draft_Journal_Workpaper.csv"] = to_csv(DRAFT_FIELDS, drafts)
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:

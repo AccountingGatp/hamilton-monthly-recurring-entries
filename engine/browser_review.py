@@ -32,6 +32,6 @@ def review(schedule, chart, register, file_names, start, end, tab, prior):
         raise ValueError("One of the selected files is not a readable .xlsx workbook.") from error
     output = BytesIO()
     save_result(output, result)
-    details, rows, _, _, months = result
+    details, rows, _, _, months, _ = result
     display_rows = [[row[i] for i in (16, 1, 2, 4, 14, 15, 0, 12)] for row in rows]
     return json.dumps({"details": details, "rows": display_rows, "months": months}, default=str), output.getvalue()
