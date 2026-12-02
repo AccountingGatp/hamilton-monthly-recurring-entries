@@ -3,10 +3,9 @@ const status = document.querySelector("#status");
 const results = document.querySelector("#results");
 const download = document.querySelector("#download");
 const runButton = document.querySelector("#run");
-const select = form.elements.namedItem("tab");
 const exceptions = document.querySelector("#exceptions");
-const matchedStatus = "Matched journal entry";
-const fileInputs = ["schedule", "chart", "register"].map(name => form.elements.namedItem(name));
+const draftedStatus = "Draft generated";
+const fileInputs = ["schedule", "chart"].map(name => form.elements.namedItem(name));
 
 let worker;
 let sequence = 0;
@@ -61,25 +60,10 @@ form.addEventListener("change", () => {
   }
 });
 
-fileInputs[0].addEventListener("change", async () => {
-  const file = fileInputs[0].files[0];
-  select.replaceChildren(new Option("Automatic by month", ""));
-  if (!file) return;
-  try {
-    const buffer = await file.arrayBuffer();
-    const result = await request({ task: "tabs", buffer }, [buffer]);
-    if (fileInputs[0].files[0] === file) {
-      for (const name of result.tabs) select.add(new Option(name, name));
-    }
-  } catch (error) {
-    if (!running && fileInputs[0].files[0] === file) report(error.message, true);
-  }
-});
-
 function renderRows() {
   const fragment = document.createDocumentFragment();
   for (const row of displayedRows) {
-    const exception = row[6] !== matchedStatus;
+    const exception = row[5] !== draftedStatus;
     if (exceptions.checked && !exception) continue;
     const tr = document.createElement("tr");
     tr.toggleAttribute("data-exception", exception);
@@ -99,63 +83,45 @@ form.addEventListener("submit", async event => {
   if (running) return;
   const files = fileInputs.map(input => input.files[0]);
   if (files.some(file => !file || !file.name.toLowerCase().endsWith(".xlsx"))) {
-    report("Select three .xlsx workbooks.", true);
+    report("Select two .xlsx workbooks.", true);
     return;
   }
-  const start = form.elements.namedItem("start").value;
-  const end = form.elements.namedItem("end").value;
-  if (!start || !end || start > end) {
-    report("Enter a start date and an end date in chronological order.", true);
+  const month = form.elements.namedItem("month").value;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    report("Select a posting month.", true);
     return;
   }
-  const templateFile = form.elements.namedItem("template").files[0];
-  if (templateFile && !templateFile.name.toLowerCase().endsWith(".xlsx")) {
-    report("Select a ResMan Journal Entries template in .xlsx format.", true);
-    return;
-  }
-  const tab = select.value;
-  const prior = form.elements.namedItem("prior").checked;
   clearResults();
   running = true;
   const controls = [...form.querySelectorAll("input, select, button")];
   controls.forEach(control => { control.disabled = true; });
-  runButton.textContent = "Reviewing…";
-  report("Reading workbooks and comparing journal activity…");
+  runButton.textContent = "Generating…";
+  report("Reading the schedule and GL account list…");
   try {
     const buffers = await Promise.all(files.map(file => file.arrayBuffer()));
-    const template = templateFile ? await templateFile.arrayBuffer() : null;
-    const result = await request({ task: "review", buffers, names: files.map(file => file.name),
-      start, end, tab, prior, template }, template ? [...buffers, template] : buffers);
-    const { details, rows, zip, months } = result;
-    displayedRows = rows.sort((a, b) => Number(a[6] === matchedStatus) - Number(b[6] === matchedStatus));
-    const matched = rows.filter(row => row[6] === matchedStatus).length;
-    results.hidden = false;
+    const { details, rows, zip } = await request(
+      { buffers, names: files.map(file => file.name), month }, buffers);
+    displayedRows = rows.sort((a, b) => Number(a[5] === draftedStatus) - Number(b[5] === draftedStatus));
+    results.hidden = rows.length === 0;
     exceptions.checked = false;
-    document.querySelector("#source").textContent = `Register coverage · ${details["Register coverage"]}`;
-    document.querySelector("#coverage").replaceChildren(...months.map(
-      ([month, from, through, sourceTab, scheduleStatus, registerCoverage, priorCoverage]) => {
-        const item = document.createElement("li");
-        item.textContent = `${month} · ${from} to ${through} · ${sourceTab ? sourceTab + " · " : ""}${scheduleStatus}` +
-          ` · Register ${registerCoverage.toLowerCase()}` + (priorCoverage === "No" ? " · Prior month not covered" : "");
-        return item;
-      }
-    ));
-    const summary = rows.length
-      ? `${matched} matched · ${rows.length - matched} to review · ${details["Draft entries"]} drafts`
-      : "No eligible recurring entries found for the selected period";
-    const importStatus = details["Import workbook generated"] ? " · ResMan import files included" :
-      details["Draft entries"] ? " · Attach the ResMan template to generate import files" : "";
-    report(`${start} to ${end} · ${summary}${importStatus}`);
+    document.querySelector("#source").textContent = details["Schedule tab"]
+      ? `Schedule tab: ${details["Schedule tab"]}. Check for existing postings before import.`
+      : "";
+    const drafts = details["Draft entries"];
+    const review = details["Rows requiring review"];
+    const summary = drafts ? `${drafts} draft entries generated` : "No eligible entries to generate";
+    report(`${month} · ${summary}${review ? ` · ${review} to review` : ""}`);
+    if (!rows.length) return;
     renderRows();
     downloadUrl = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
     download.href = downloadUrl;
-    download.download = `Recurring_Review_${start}_to_${end}.zip`;
+    download.download = `Monthly_Journal_Entries_${month}.zip`;
     download.hidden = false;
   } catch (error) {
     report(error.message, true);
   } finally {
     controls.forEach(control => { control.disabled = false; });
-    runButton.textContent = "Run review";
+    runButton.textContent = "Generate entries";
     running = false;
   }
 });

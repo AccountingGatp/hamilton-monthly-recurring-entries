@@ -1,8 +1,8 @@
-"""Read-only processing for the recurring schedule and ResMan exports."""
+"""Generate draft monthly journals from the selected schedule and GL list."""
 import calendar
 import re
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field, replace
+from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -59,14 +59,6 @@ def month_start(day):
     return day.replace(day=1)
 
 
-def month_end(day):
-    return day.replace(day=calendar.monthrange(day.year, day.month)[1])
-
-
-def preceding(day):
-    return date(day.year - (day.month == 1), day.month - 1 or 12, 1)
-
-
 def month_name(value):
     name = value.lower().rstrip(".")
     lookup = {calendar.month_name[m].lower(): m for m in range(1, 13)}
@@ -91,7 +83,7 @@ def tab_month(title):
 
 
 def normalized(value):
-    return " ".join(re.sub(r"[^\w]+", " ", clean(value).casefold()).split())
+    return " ".join(re.sub(r"[\W_]+", " ", clean(value).casefold()).split())
 
 
 def get(row, column):
@@ -104,14 +96,6 @@ def headings(row):
 
 def column(columns, *names):
     return next((columns[name] for name in names if name in columns), None)
-
-
-def workbook_sheets(path):
-    book = load_workbook(path, read_only=True, data_only=True)
-    try:
-        return book.sheetnames
-    finally:
-        book.close()
 
 
 def read_chart(path):
@@ -146,123 +130,6 @@ def read_chart(path):
         book.close()
 
 
-@dataclass(frozen=True)
-class Line:
-    row: int
-    property: str
-    account: str
-    debit: Decimal
-    credit: Decimal
-    memo: str
-
-    @property
-    def net(self):
-        return self.debit - self.credit
-
-
-@dataclass
-class Entry:
-    id: str
-    date: date = None
-    memo: str = ""
-    basis: str = ""
-    book: str = ""
-    lines: list = field(default_factory=list)
-
-
-REGISTER_DATE = r"(?:\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2})"
-REGISTER_PERIOD = re.compile(
-    rf"({REGISTER_DATE})\s*(?:-|–|—|to)\s*({REGISTER_DATE})\s*[-–—]\s*"
-    r"Accrual\s*[-–—]\s*Accounting Book\s*:\s*(.+)", re.I,
-)
-
-
-def cell_after(row, position):
-    return next((value for value in row[position + 1:] if clean(value)), None)
-
-
-def read_register(path):
-    book = load_workbook(path, read_only=True, data_only=True)
-    try:
-        candidates = []
-        for sheet in book:
-            header = list(sheet.iter_rows(max_row=30, values_only=True))
-            text = [clean(value) for row in header for value in row if clean(value)]
-            if not any(normalized(value) == "journal entry register" for value in text):
-                continue
-            period = next((match for value in text if (match := REGISTER_PERIOD.search(value))), None)
-            if period:
-                candidates.append((sheet, text, period))
-        if len(candidates) != 1:
-            raise ValueError("Provide one accrual-basis Journal Entry Register with its date range and accounting book.")
-        sheet, header, period = candidates[0]
-        start, end = (as_date(value) for value in period.groups()[:2])
-        book_name = period[3].strip()
-        printed_match = next((match for value in header if
-                              (match := re.match(rf"Printed\s*:?\s*({REGISTER_DATE})", value, re.I))), None)
-        printed = as_date(printed_match[1]) if printed_match else None
-        preamble = header[:header.index(period.string)]
-        all_scope = {"all", "all properties", "properties all", "property all"}
-        scope = "ALL" if any(normalized(value) in all_scope for value in preamble) else "Unverified"
-
-        entries = []
-        entry = None
-        line_columns = None
-        metadata_column = None
-        labels = {"date": "date", "description": "memo", "accounting basis": "basis", "accounting book": "book"}
-        for row_number, row in enumerate(sheet.values, 1):
-            fields = headings(row)
-            id_column = column(fields, "id number", "journal id", "journal entry id")
-            user_column = column(fields, "user")
-            if id_column is not None and user_column is not None:
-                entry = Entry(clean(cell_after(row, id_column)))
-                entries.append(entry)
-                metadata_column = user_column
-                line_columns = None
-                continue
-            if entry is None:
-                continue
-            label = normalized(get(row, metadata_column))
-            if line_columns is None and label in labels:
-                value = cell_after(row, metadata_column)
-                setattr(entry, labels[label], as_date(value) if label == "date" else clean(value))
-                continue
-
-            property_column = column(fields, "property", "property code", "property name")
-            account_column = column(fields, "gl account", "account", "account number", "gl code")
-            debit_column = column(fields, "debit", "debits")
-            credit_column = column(fields, "credit", "credits")
-            if None not in (property_column, account_column, debit_column, credit_column):
-                line_columns = (property_column, account_column, debit_column, credit_column,
-                                column(fields, "description", "memo", "line description"))
-                continue
-            if line_columns is None:
-                continue
-            prop, raw_account, raw_debit, raw_credit, memo = (get(row, value) for value in line_columns)
-            code = account(raw_account)
-            if not clean(prop) and not clean(raw_account):
-                if clean(raw_debit) or clean(raw_credit):
-                    line_columns = None
-                continue
-            if clean(prop).startswith("©") and not clean(raw_account):
-                continue
-            if not code or not clean(prop):
-                raise ValueError(f"Missing property or GL account on register row {row_number}.")
-            debit, credit = money(raw_debit), money(raw_credit)
-            if (clean(raw_debit) and debit is None) or (clean(raw_credit) and credit is None):
-                raise ValueError(f"Invalid debit or credit on register row {row_number}.")
-            entry.lines.append(Line(row_number, clean(prop).upper(), code,
-                                    debit or Decimal(0), credit or Decimal(0), clean(memo)))
-        if not start or not end or end < start or any(
-            not e.date or not e.id or not e.lines or not e.basis or not e.book
-            or not start <= e.date <= end for e in entries
-        ) or len({e.id for e in entries}) != len(entries):
-            raise ValueError("The register contains incomplete, duplicate or out-of-period journal entries.")
-        return entries, start, end, printed, book_name, scope
-    finally:
-        book.close()
-
-
 @dataclass
 class Expected:
     row: int
@@ -274,10 +141,8 @@ class Expected:
     amount: Decimal
     county: bool
     red: bool = False
-
-
-class ScheduleMonthMissing(ValueError):
-    pass
+    debit_account: str = ""
+    credit_account: str = ""
 
 
 class ScheduleMonthAmbiguous(ValueError):
@@ -288,18 +153,20 @@ def schedule_columns(row):
     fields = headings(row)
     code = column(fields, "gl", "gl account", "gl code", "account", "account code", "account number")
     amount = column(fields, "amount", "expected amount", "monthly amount", "recurring amount")
-    if code is None or amount is None:
+    debit = column(fields, "debit account", "debit account number", "debit gl", "debit gl account")
+    credit = column(fields, "credit account", "credit account number", "credit gl", "credit gl account")
+    if amount is None or (code is None and (debit is None or credit is None)):
         return None
     return (code, column(fields, "date", "posting date", "expected date"),
             column(fields, "description", "memo"), amount,
             column(fields, "notes", "note", "comments", "support"),
-            column(fields, "property", "property code", "property name"))
+            column(fields, "property", "property code", "property name"), debit, credit)
 
 
 def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
     prop = ""
     county = False
-    default_columns = (0, 1, 2, 3, 4, None)
+    default_columns = (0, 1, 2, 3, 4, None, None, None)
     columns = default_columns
     for i, cells in enumerate(sheet.iter_rows(), 1):
         row = tuple(cell.value for cell in cells)
@@ -308,7 +175,7 @@ def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
         if key.startswith("accrued county tax disbursement"):
             county = True
             prop = ""
-            columns = (0, 1, 2, 5, None, None)
+            columns = (0, 1, 2, 5, None, None, None, None)
             continue
         if key.startswith("insurance details for"):
             prop = ""
@@ -319,8 +186,9 @@ def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
             columns = header
             continue
 
-        first, when, memo, amount, note, property_value = (get(row, value) for value in columns)
-        code = account(first)
+        first, when, memo, amount, note, property_value, debit, credit = (
+            get(row, value) for value in columns)
+        code = account(first) or account(debit) or account(credit)
         if not code:
             if (not county and heading and not heading.startswith("*")
                 and all(not clean(get(row, c)) for c in (1, 2, 3))
@@ -332,6 +200,8 @@ def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
         label = clean(property_value) or prop
         if county or not label:
             label = re.split(r"\s*-\s*", memo)[-1].strip()
+            if not county and label == memo:
+                label = ""
             if county and label == memo:
                 match = re.search(r"(?:WO|OC|PC|OM|AT|BPT)\d{4}|AlsaceTrail|WindsorOaks/7575", memo, re.I)
                 label = match[0] if match else ""
@@ -342,11 +212,12 @@ def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
         if value == 0:
             continue
         yield Expected(i, label.upper(), "63010" if county and code == "29030" else code,
-                       as_date(when), memo, "" if county else clean(note), value, county, red)
+                       as_date(when), memo, "" if county else str(note) if note is not None else "",
+                       value, county, red, clean(debit), clean(credit))
 
 
-def schedule_for_month(tabs, month, tab_name=None, single_month=False):
-    candidates = [tab_name] if tab_name else [title for title in tabs if tab_month(title) == month]
+def schedule_for_month(tabs, month):
+    candidates = [title for title in tabs if tab_month(title) == month]
     if not candidates:
         candidates = [
             title for title, rows in tabs.items()
@@ -355,296 +226,95 @@ def schedule_for_month(tabs, month, tab_name=None, single_month=False):
             and any(row.date and month_start(row.date) == month for row in rows)
         ]
     if len(candidates) > 1:
-        raise ScheduleMonthAmbiguous("Multiple schedule tabs match; select a tab to resolve the ambiguity.")
+        raise ScheduleMonthAmbiguous("Multiple schedule tabs match this month. Use one dated tab for the selected month.")
     if not candidates:
-        raise ScheduleMonthMissing("No schedule tab or dated schedule rows found for this month.")
-
+        return "", []
     title = candidates[0]
-    rows = tabs[title]
-    dated_title = tab_month(title)
-    named_month = month_name(title.strip())
-    dated_months = {month_start(row.date) for row in rows if row.date}
-    matching = [row for row in rows if row.date and month_start(row.date) == month]
-    named_years = {period.year for period in dated_months if period.month == month.month}
-    if dated_title == month or (named_month == month.month and named_years == {month.year}):
-        selected = rows
-    elif dated_title or (named_month and named_month != month.month):
-        selected = []
-    elif tab_name and single_month and (not dated_months or matching):
-        selected = rows if len(dated_months) <= 1 else matching
-    else:
-        selected = matching
-    if not selected:
-        raise ScheduleMonthMissing("The selected schedule has no eligible rows for this month.")
-    return title, selected
+    return title, [row for row in tabs[title] if not row.date or month_start(row.date) == month]
 
 
-def property_key(value):
-    return re.sub(r"[^\w]", "", clean(value).casefold()).replace("_", "")
-
-
-def resolve_property(value, known_properties, normalized_properties):
-    if value in known_properties:
-        return value
-    options = normalized_properties.get(property_key(value), set())
-    if len(options) == 1:
-        return next(iter(options))
-    alias = "JMBGROUP" if value == "JMB" else PROPERTY_LABELS.get(value.lower())
-    return alias if not options and alias in known_properties else value
+def property_code(value):
+    return "JMBGROUP" if value == "JMB" else PROPERTY_LABELS.get(value.lower(), value)
 
 
 def excluded(row):
     return DO_NOT_ENTER.search(f"{row.memo} {row.note}") is not None
 
 
-def counterpart(entry, line, books):
-    peers = [peer for peer in entry.lines if peer.row != line.row]
-    if len(peers) != 1:
-        return None
-    peer = peers[0]
-    if (line.property == peer.property and line.account != peer.account
-            and peer.account in books and line.net != 0 and line.net + peer.net == 0
-            and min(line.debit, line.credit, peer.debit, peer.credit) >= 0
-            and not (line.debit and line.credit) and not (peer.debit and peer.credit)):
-        return peer
-    return None
+def account_labels(books):
+    return {code: normalized(re.sub(r"^\d{5}\s*-?\s*", "", name)) for code, name in books.items()}
 
 
-def run_range(schedule, chart, register, first_date, last_date, allow_rollforward, tab_name=None):
-    if first_date > last_date:
-        raise ValueError("The end date must be on or after the start date.")
-    if first_date.year == 1 and first_date.month == 1:
-        raise ValueError("Choose a start date with a preceding calendar month.")
+def find_offset(row, labels, property_name):
+    if row.debit_account or row.credit_account:
+        debit, credit = account(row.debit_account), account(row.credit_account)
+        return (debit, credit) if debit and credit and debit != credit else (None, None)
+    label = labels.get(row.account)
+    if label == "property insurance":
+        offset_label = "prepaid insurance"
+        prop = normalized(property_name)
+        dedicated = [code for code, name in labels.items()
+                     if name in {f"{prop} {offset_label}", f"{offset_label} {prop}"}]
+        if dedicated:
+            return (row.account, dedicated[0]) if len(dedicated) == 1 else (None, None)
+    elif label in {"property taxes", "property tax"}:
+        offset_label = "accrued property taxes"
+    else:
+        return None, None
+    offsets = [code for code, name in labels.items() if name == offset_label]
+    return (row.account, offsets[0]) if len(offsets) == 1 else (None, None)
+
+
+def run_month(schedule, chart, month):
     workbook = load_workbook(schedule, data_only=True, rich_text=True)
     try:
-        if tab_name and tab_name not in workbook.sheetnames:
-            raise ValueError(f"Schedule tab {tab_name!r} was not found.")
         theme = theme_colors(workbook)
-        tabs = {sheet.title: list(schedule_rows(sheet, theme, workbook._colors)) for sheet in workbook}
+        tabs = {sheet.title: list(schedule_rows(sheet, theme, workbook._colors))
+                for sheet in workbook if tab_month(sheet.title) in (None, month)}
     finally:
         workbook.close()
-
+    title, expected = schedule_for_month(tabs, month)
     books = read_chart(chart)
-    entries, start, end, printed, book_name, properties_scope = read_register(register)
-    index = defaultdict(list)
-    history = defaultdict(lambda: defaultdict(list))
-    known_properties = set()
-    for entry in entries:
-        if entry.basis.lower() not in {"accrual", "both"} or entry.book.lower() != book_name.lower():
-            continue
-        for line in entry.lines:
-            period = month_start(entry.date)
-            key = line.property, line.account
-            index[period, *key].append((entry, line))
-            history[key][period].append((entry, line))
-            known_properties.add(line.property)
+    labels = account_labels(books)
+    active = [row for row in expected if not row.red and not excluded(row)]
+    duplicates = Counter((property_code(row.property), row.date, row.account,
+                          row.debit_account, row.credit_account, row.amount) for row in active)
+    report, drafts = [], []
+    for row in active:
+        property_name = property_code(row.property)
+        debit, credit = find_offset(row, labels, property_name)
+        if row.date is None:
+            status = "Review missing posting date"
+        elif not property_name:
+            status = "Review missing property"
+        elif row.amount is None or row.amount <= 0:
+            status = "Review scheduled amount"
+        elif duplicates[property_name, row.date, row.account,
+                        row.debit_account, row.credit_account, row.amount] > 1:
+            status = "Review duplicate schedule rows"
+        elif not debit or not credit:
+            status = "Review debit and credit mapping"
+        elif debit not in books or credit not in books:
+            status = "Review account missing from GL list"
+        else:
+            status = "Draft generated"
+            memo = f"{calendar.month_name[month.month]} {month.year} - {books[debit]}"
+            journal_id = f"{month:%Y%m}-{row.row}"
+            for code, amount_dr, amount_cr in ((debit, row.amount, ""), (credit, "", row.amount)):
+                drafts.append([journal_id, row.date, property_name, code, books[code], memo,
+                               amount_dr, amount_cr, "", "Default", title, row.row])
 
-    normalized_properties = defaultdict(set)
-    for prop in known_properties:
-        normalized_properties[property_key(prop)].add(prop)
-    def property_code(value):
-        return resolve_property(value, known_properties, normalized_properties)
-
-    red_postings = {
-        (row.date, property_code(row.property), row.account, row.amount)
-        for title, rows in tabs.items() for row in rows
-        if row.red and row.date and row.amount is not None
-        and tab_month(title) in (None, month_start(row.date))
-    }
-    red_journal_ids = {
-        entry.id for entry in entries for line in entry.lines
-        if (entry.date, line.property, line.account, line.net) in red_postings
-    }
-    scheduled_postings = {
-        (row.date, property_code(row.property), row.account, row.amount)
-        for title, rows in tabs.items() for row in rows
-        if row.date and row.amount is not None and not row.red and not excluded(row)
-        and tab_month(title) in (None, month_start(row.date))
-    }
-    report, drafts, activity, months, posted = [], [], [], [], []
-    skipped = 0
-    red_skipped = 0
-    first_month, last_month = month_start(first_date), month_start(last_date)
-    for year_month in range(first_month.year * 12 + first_month.month - 1,
-                            last_month.year * 12 + last_month.month):
-        year, month_index = divmod(year_month, 12)
-        target = date(year, month_index + 1, 1)
-        lower, upper = max(first_date, target), min(last_date, month_end(target))
-        full_month = lower == target and upper == month_end(target)
-        date_coverage = start <= lower and end >= upper and printed is not None and printed > upper
-        coverage = ("Complete" if date_coverage and properties_scope == "ALL" else
-                    "Properties confirmed by register activity" if date_coverage and known_properties else
-                    "Partial or unverified")
-        single_month = first_month == last_month
-        issue = ""
-        carried = False
-        try:
-            if tab_name and allow_rollforward and single_month:
-                tab, expected = schedule_for_month(tabs, preceding(target), tab_name, True)
-                carried = True
-            else:
-                try:
-                    tab, expected = schedule_for_month(tabs, target, tab_name, single_month)
-                except ScheduleMonthMissing:
-                    if not allow_rollforward:
-                        raise
-                    tab, expected = schedule_for_month(tabs, preceding(target), tab_name, single_month)
-                    carried = True
-        except (ScheduleMonthMissing, ScheduleMonthAmbiguous) as error:
-            issue = str(error)
-            tab, expected = "", []
-
-        source_month = preceding(target) if carried else target
-        applicable = [row for row in expected if row.date is None or month_start(row.date) == source_month]
-        red_skipped += sum(row.red for row in applicable)
-        skipped += sum(not row.red and excluded(row) for row in applicable)
-        active = [replace(row, property=property_code(row.property)) for row in applicable
-                  if not row.red and not excluded(row)]
-        window_rows, window_drafts, window_activity, window_posted = review_month(
-            active, books, index, history, scheduled_postings, known_properties,
-            target, lower, upper, tab, carried, full_month and date_coverage, red_journal_ids)
-        posted.extend(window_posted)
-        report.extend(window_rows)
-        drafts.extend(window_drafts)
-        activity.extend(window_activity)
-        matched = sum(row[0] == "Matched journal entry" for row in window_rows)
-        prior = preceding(target)
-        months.append([
-            f"{target:%Y-%m}", lower, upper, tab,
-            issue or ("No eligible schedule entries" if not window_rows else
-                      "Prior month carried forward" if carried else "Current month"),
-            coverage, "Yes" if start <= prior and end >= month_end(prior) else "No",
-            matched, len(window_rows) - matched, len(window_drafts) // 2,
-        ])
+        report.append([status, property_name, row.date, row.account, row.amount, debit,
+                       credit, row.memo, row.note, title, row.row])
 
     details = {
-        "Review start": first_date, "Review end": last_date,
-        "Register coverage": f"{start} to {end}, printed {printed or 'unknown'}, scope {properties_scope}",
-        "Journal entries read": len(entries),
-        "Schedule rows reviewed": len(report),
-        "Months without a schedule": sum(not item[3] for item in months),
+        "Selected month": f"{month:%Y-%m}",
+        "Schedule tab": title,
+        "Schedule rows excluded by red font": sum(row.red for row in expected),
+        "Schedule rows marked DO NOT ENTER": sum(not row.red and excluded(row) for row in expected),
         "Draft entries": len(drafts) // 2,
-        "Schedule rows marked DO NOT ENTER": skipped,
-        "Schedule rows excluded by red font": red_skipped,
-        "Scope": "Current journal activity is limited to the selected dates; prior activity is the preceding calendar month.",
-        "Mortgage": "Verify against the current loan statement and invoice or GL Detail export.",
-        "Drafts": "Drafts require a complete calendar month in the review and a register printed after month-end.",
-        "Sources": " | ".join(Path(getattr(p, "name", p)).name for p in (schedule, chart, register)),
+        "Rows requiring review": len(report) - len(drafts) // 2,
+        "Sources": " | ".join(Path(getattr(p, "name", p)).name for p in (schedule, chart)),
+        "Posting check": "Compare drafts with existing ResMan postings before import.",
     }
-    return details, report, drafts, activity, months, posted
-
-
-def review_month(expected, books, index, history, scheduled_postings, known_properties,
-                 target, lower, upper, tab, carried, draft_coverage, red_journal_ids=frozenset()):
-    prior = preceding(target)
-    full_month = lower == target and upper == month_end(target)
-
-    def review_date(row):
-        if not row.date or month_start(row.date) != (prior if carried else target):
-            return None
-        if not carried:
-            return row.date
-        last_day = month_end(target).day
-        day = last_day if row.date == month_end(prior) else min(row.date.day, last_day)
-        return target.replace(day=day)
-
-    watched = {row.account for row in expected}
-    expected = [row for row in expected if review_date(row) is None or lower <= review_date(row) <= upper]
-    counts = Counter((row.property, row.account) for row in expected)
-    amount_counts = Counter((row.property, row.account, row.amount) for row in expected)
-    report = []
-    drafts = []
-    referenced_rows = set()
-    posted = []
-    posted_ids = set()
-    for row in expected:
-        key = (row.property, row.account)
-        current = [(entry, line) for entry, line in index.get((target, *key), ())
-                   if lower <= entry.date <= upper]
-        previous = index.get((prior, *key), ())
-        proposed_date = review_date(row)
-
-        match = [(entry, line) for entry, line in current if line.net == row.amount]
-        past = history.get(key, {})
-        last_period = max((period for period in past if period < target), default=None)
-        precedent = past.get(last_period, ())
-        template = None
-        if len(precedent) == 1 and row.amount and precedent[0][0].id not in red_journal_ids:
-            entry, line = precedent[0]
-            offset = counterpart(entry, line, books)
-            if offset and line.net * row.amount > 0 and (
-                (last_period == prior and line.net == row.amount)
-                or (entry.date, row.property, row.account, line.net) in scheduled_postings
-            ):
-                template = entry, line, offset
-
-        if row.amount is None:
-            status = "Review schedule amount"
-        elif row.property not in known_properties:
-            status = "Verify property code or register scope"
-        elif row.account not in books:
-            status = "Verify account in chart"
-        elif amount_counts[*key, row.amount] > 1 or len(match) > 1:
-            status = "Review possible duplicate"
-        elif not full_month and not proposed_date:
-            status = "Verify schedule date for selected range"
-        elif match:
-            entry, line = match[0]
-            referenced_rows.add(line.row)
-            if entry.id in red_journal_ids:
-                status = "Review other journal activity"
-            elif sum(other.net for other in entry.lines) != 0:
-                status = "Amount found - verify journal balance"
-            elif not counterpart(entry, line, books):
-                status = "Amount found - verify offset or split"
-            elif proposed_date and entry.date != proposed_date:
-                status = "Amount found - verify posting date"
-            elif not proposed_date:
-                status = "Amount found - verify schedule date"
-            elif len(current) > counts[key]:
-                status = "Amount found - review additional activity"
-            else:
-                status = "Matched journal entry"
-                if entry.id not in posted_ids:
-                    posted_ids.add(entry.id)
-                    posted.extend([
-                        [entry.id, entry.date, posted_line.property, posted_line.account,
-                         books[posted_line.account], posted_line.memo or entry.memo,
-                         posted_line.debit or "", posted_line.credit or "", entry.basis,
-                         entry.book, tab, row.row]
-                        for posted_line in entry.lines
-                    ])
-        elif current:
-            status = "Review current journal activity"
-        elif not full_month:
-            status = "Partial month - review without a draft"
-        elif not draft_coverage:
-            status = "Incomplete register coverage - verify"
-        elif not proposed_date:
-            status = "Verify schedule date"
-        elif counts[key] > 1 or not template:
-            status = "Verify historical journal and offset account"
-        else:
-            status = "Draft available - verify source support"
-            entry, primary, offset = template
-            memo = f"{calendar.month_name[target.month]} {target.year} - {books[row.account]}"
-            amount = abs(row.amount)
-            for line in (primary, offset):
-                drafts.append([f"{target:%Y%m}-{row.row}", proposed_date, row.property, line.account,
-                               books[line.account], memo, amount if line.debit else "",
-                               amount if line.credit else "", entry.basis, entry.book, entry.id, tab, row.row])
-
-        visible_current = [(entry, line) for entry, line in current if entry.id not in red_journal_ids]
-        visible_prior = [(entry, line) for entry, line in previous if entry.id not in red_journal_ids]
-        report.append([status, row.property, row.account, books.get(row.account, ""), row.amount,
-                       proposed_date, row.date, row.memo, row.note, tab, row.row,
-                       len(visible_current), ", ".join(dict.fromkeys(e.id for e, _ in visible_current)),
-                       ", ".join(dict.fromkeys(e.id for e, _ in visible_prior)),
-                       sum((line.net for _, line in visible_current), Decimal(0)),
-                       sum((line.net for _, line in visible_prior), Decimal(0)), f"{target:%Y-%m}"])
-
-    activity = [[e.id, e.date, l.property, l.account, l.debit, l.credit, l.memo or e.memo,
-                 l.row, "Schedule amount found" if l.row in referenced_rows else "Review against schedule"]
-                for (period, _, code), values in index.items() if period == target and (not expected and not tab or code in watched)
-                for e, l in values if lower <= e.date <= upper and e.id not in red_journal_ids]
-    return report, drafts, activity, posted
+    return details, report, drafts

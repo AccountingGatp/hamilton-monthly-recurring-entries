@@ -16,47 +16,39 @@
     <button id="close-sop" class="sop-close" type="button" autofocus>Close</button>
   </div>
   <ol class="sop-steps">
-    <li><strong>Prepare three Excel exports.</strong> Use the recurring entries schedule, GL account list, and the ResMan accrual-basis Journal Entry Register for all properties. The register should cover the review period and the historical entries used as examples.</li>
-    <li><strong>Select the review period.</strong> Upload each workbook and set the inclusive start and end dates. Keep Automatic by month unless you need a specific schedule tab. Enable the prior-month schedule option only when you intend to use it for a missing month.</li>
-    <li><strong>Run the review.</strong> Select Run review. Check the schedule tab and monthly coverage shown in the results.</li>
-    <li><strong>Investigate exceptions.</strong> Select Show exceptions only to focus on differences. Compare expected amounts with current and prior net activity, then use the journal IDs to trace entries in ResMan.</li>
-    <li><strong>Save and validate drafts.</strong> Select Download results ZIP. The review skips red-font rows and rows marked DO NOT ENTER. Review comments and period expiry manually. With the blank ResMan Journal Entries template attached, the ZIP includes one worksheet per property and upload files split by property and posting date. The review ZIP also lists matched posted journals. Drafts follow the debit and credit accounts in a supported historical posting and require a full month, covered property, and a register printed after month-end. Verify drafts before posting.</li>
+    <li>Upload the Recurring Entries Schedule and GL Account List, then select the posting month.</li>
+    <li>Generate the entries. The app skips red-font entries and rows explicitly marked DO NOT ENTER.</li>
+    <li>Check rows flagged for review. Review schedule comments and period expiry manually.</li>
+    <li>Download the property worksheets and ResMan import files. Check for existing postings before importing.</li>
   </ol>
 </dialog>
   <main class="wrap">
     <section class="intro">
       <h1>Recurring Entries Review</h1>
-      <p>Compare recurring entries with the journal register for any date range. Files are processed in this browser.</p>
+      <p>Generate monthly draft journal entries using the built-in ResMan format. Files are processed in this browser.</p>
     </section>
     <form id="review-form" class="panel">
       <div class="files">
         <label>Recurring entries schedule <input type="file" name="schedule" accept=".xlsx" required></label>
         <label>GL account list <input type="file" name="chart" accept=".xlsx" required></label>
-        <label>Journal Entry Register <input type="file" name="register" accept=".xlsx" required></label>
       </div>
-      <p class="hint">Use accrual-basis journal data for all properties, covering the review month and the prior month.</p>
-      <label class="import-template">ResMan Journal Entries template <span class="hint">Optional for review. Required for import workbooks.</span><input type="file" name="template" accept=".xlsx"></label>
       <div class="options">
-        <label>Start date <input type="date" name="start" required></label>
-        <label>End date <input type="date" name="end" required></label>
-        <label>Schedule tab <select name="tab"><option value="">Automatic by month</option></select></label>
+        <label>Posting month <input type="month" name="month" required></label>
       </div>
-      <label class="check"><input type="checkbox" name="prior"> Use the prior month’s schedule if the current month is missing</label>
       <div class="actions">
-        <button id="run" type="submit">Run review</button>
+        <button id="run" type="submit">Generate entries</button>
         <a id="download" class="button secondary" hidden>Download results ZIP</a>
       </div>
       <p id="status" role="status" aria-live="polite"></p>
     </form>
     <section class="panel results" id="results" aria-labelledby="results-title" hidden>
       <div class="result-head"><h2 id="results-title">Review results</h2>
-        <label class="check"><input type="checkbox" id="exceptions"> Show exceptions only</label>
+        <label class="check"><input type="checkbox" id="exceptions"> Show review items only</label>
       </div>
       <p id="source" class="hint"></p>
-      <ul id="coverage" aria-label="Monthly coverage"></ul>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Month</th><th>Property</th><th>GL account</th><th>Expected</th><th>Current net</th><th>Prior net</th><th>Status</th><th>Journal IDs</th></tr></thead>
+          <thead><tr><th>Property</th><th>Posting date</th><th>Amount</th><th>Debit account</th><th>Credit account</th><th>Status</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>

@@ -7,7 +7,8 @@ async function start() {
     "/vendor/et_xmlfile-2.0.0-py3-none-any.whl",
     "/vendor/openpyxl-3.1.5-py2.py3-none-any.whl",
     "/engine/review.py", "/engine/exports.py", "/engine/browser_review.py",
-    "/engine/font_colors.py", "/engine/import_workbook.py"
+    "/engine/font_colors.py", "/engine/import_workbook.py",
+    "/templates/resman-journal-entries.xlsx"
   ];
   await Promise.all(files.map(async url => {
     const response = await fetch(url);
@@ -17,22 +18,17 @@ async function start() {
   py.runPython(`
 import sys
 sys.path.extend(["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"])
-from browser_review import tabs, review
+from browser_review import review
 `);
-  return { tabs: py.globals.get("tabs"), review: py.globals.get("review") };
+  return py.globals.get("review");
 }
 
 self.onmessage = async ({ data }) => {
-  const { id, task } = data;
+  const { id } = data;
   try {
-    const engine = await (ready ??= start());
-    if (task === "tabs") {
-      self.postMessage({ id, tabs: JSON.parse(engine.tabs(new Uint8Array(data.buffer))) });
-      return;
-    }
-    const result = engine.review(...data.buffers.map(buffer => new Uint8Array(buffer)),
-      JSON.stringify(data.names), data.start, data.end, data.tab, data.prior,
-      ...(data.template ? [new Uint8Array(data.template)] : []));
+    const review = await (ready ??= start());
+    const result = review(...data.buffers.map(buffer => new Uint8Array(buffer)),
+      JSON.stringify(data.names), data.month);
     try {
       const [summary, zip] = result.toJs();
       self.postMessage({ id, ...JSON.parse(summary), zip }, [zip.buffer]);
