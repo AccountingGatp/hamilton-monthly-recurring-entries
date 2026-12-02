@@ -68,3 +68,6 @@ button.sop-trigger:hover:not(:disabled), button.sop-close:hover:not(:disabled) {
 .sop-heading h2 { margin: 0; }
 .sop-steps { margin: 15px 0 0; padding-inline-start: 22px; font-size: .92rem; line-height: 1.55; }
 .sop-steps li + li { margin-top: 10px; }
+
+.import-template { max-width: 28rem; margin-top: 1rem; }
+.import-template .hint { margin-top: 0; font-weight: 400; }

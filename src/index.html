@@ -20,7 +20,7 @@
     <li><strong>Select the review period.</strong> Upload each workbook and set the inclusive start and end dates. Keep Automatic by month unless you need a specific schedule tab. Enable the prior-month schedule option only when you intend to use it for a missing month.</li>
     <li><strong>Run the review.</strong> Select Run review. Check the schedule tab and monthly coverage shown in the results.</li>
     <li><strong>Investigate exceptions.</strong> Select Show exceptions only to focus on differences. Compare expected amounts with current and prior net activity, then use the journal IDs to trace entries in ResMan.</li>
-    <li><strong>Save and validate drafts.</strong> Select Download results ZIP. The ZIP lists matched posted journal lines separately from new drafts. The review skips schedule rows marked DO NOT ENTER. Drafts follow the debit and credit accounts in a supported historical posting and require a full month, covered property, and a register printed after month-end. Verify drafts before posting.</li>
+    <li><strong>Save and validate drafts.</strong> Select Download results ZIP. The review skips red-font rows and rows marked DO NOT ENTER. Review comments and period expiry manually. With the blank ResMan Journal Entries template attached, the ZIP includes one worksheet per property and upload files split by property and posting date. The review ZIP also lists matched posted journals. Drafts follow the debit and credit accounts in a supported historical posting and require a full month, covered property, and a register printed after month-end. Verify drafts before posting.</li>
   </ol>
 </dialog>
   <main class="wrap">
@@ -35,6 +35,7 @@
         <label>Journal Entry Register <input type="file" name="register" accept=".xlsx" required></label>
       </div>
       <p class="hint">Use accrual-basis journal data for all properties, covering the review month and the prior month.</p>
+      <label class="import-template">ResMan Journal Entries template <span class="hint">Optional for review. Required for import workbooks.</span><input type="file" name="template" accept=".xlsx"></label>
       <div class="options">
         <label>Start date <input type="date" name="start" required></label>
         <label>End date <input type="date" name="end" required></label>

@@ -8,6 +8,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.styles.colors import COLOR_INDEX
+
+from font_colors import has_red_text, theme_colors
 
 CENT = Decimal("0.01")
 DO_NOT_ENTER = re.compile(r"\bdo[\W_]+not[\W_]+enter\b", re.I)
@@ -270,6 +273,7 @@ class Expected:
     note: str
     amount: Decimal
     county: bool
+    red: bool = False
 
 
 class ScheduleMonthMissing(ValueError):
@@ -292,12 +296,13 @@ def schedule_columns(row):
             column(fields, "property", "property code", "property name"))
 
 
-def schedule_rows(sheet):
+def schedule_rows(sheet, theme=None, palette=COLOR_INDEX):
     prop = ""
     county = False
     default_columns = (0, 1, 2, 3, 4, None)
     columns = default_columns
-    for i, row in enumerate(sheet.values, 1):
+    for i, cells in enumerate(sheet.iter_rows(), 1):
+        row = tuple(cell.value for cell in cells)
         heading = clean(get(row, 0))
         key = normalized(heading)
         if key.startswith("accrued county tax disbursement"):
@@ -331,10 +336,13 @@ def schedule_rows(sheet):
                 match = re.search(r"(?:WO|OC|PC|OM|AT|BPT)\d{4}|AlsaceTrail|WindsorOaks/7575", memo, re.I)
                 label = match[0] if match else ""
         value = money(amount)
+        red = any(has_red_text(cells[index], theme or {}, palette)
+                  for index in columns[:4] + columns[5:]
+                  if index is not None and index < len(cells))
         if value == 0:
             continue
         yield Expected(i, label.upper(), "63010" if county and code == "29030" else code,
-                       as_date(when), memo, "" if county else clean(note), value, county)
+                       as_date(when), memo, "" if county else clean(note), value, county, red)
 
 
 def schedule_for_month(tabs, month, tab_name=None, single_month=False):
@@ -407,11 +415,12 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
         raise ValueError("The end date must be on or after the start date.")
     if first_date.year == 1 and first_date.month == 1:
         raise ValueError("Choose a start date with a preceding calendar month.")
-    workbook = load_workbook(schedule, read_only=True, data_only=True)
+    workbook = load_workbook(schedule, data_only=True, rich_text=True)
     try:
         if tab_name and tab_name not in workbook.sheetnames:
             raise ValueError(f"Schedule tab {tab_name!r} was not found.")
-        tabs = {sheet.title: list(schedule_rows(sheet)) for sheet in workbook}
+        theme = theme_colors(workbook)
+        tabs = {sheet.title: list(schedule_rows(sheet, theme, workbook._colors)) for sheet in workbook}
     finally:
         workbook.close()
 
@@ -436,14 +445,25 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
     def property_code(value):
         return resolve_property(value, known_properties, normalized_properties)
 
+    red_postings = {
+        (row.date, property_code(row.property), row.account, row.amount)
+        for title, rows in tabs.items() for row in rows
+        if row.red and row.date and row.amount is not None
+        and tab_month(title) in (None, month_start(row.date))
+    }
+    red_journal_ids = {
+        entry.id for entry in entries for line in entry.lines
+        if (entry.date, line.property, line.account, line.net) in red_postings
+    }
     scheduled_postings = {
         (row.date, property_code(row.property), row.account, row.amount)
         for title, rows in tabs.items() for row in rows
-        if row.date and row.amount is not None and not excluded(row)
+        if row.date and row.amount is not None and not row.red and not excluded(row)
         and tab_month(title) in (None, month_start(row.date))
     }
     report, drafts, activity, months, posted = [], [], [], [], []
     skipped = 0
+    red_skipped = 0
     first_month, last_month = month_start(first_date), month_start(last_date)
     for year_month in range(first_month.year * 12 + first_month.month - 1,
                             last_month.year * 12 + last_month.month):
@@ -474,11 +494,15 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
             issue = str(error)
             tab, expected = "", []
 
-        active = [replace(row, property=property_code(row.property)) for row in expected if not excluded(row)]
-        skipped += len(expected) - len(active)
+        source_month = preceding(target) if carried else target
+        applicable = [row for row in expected if row.date is None or month_start(row.date) == source_month]
+        red_skipped += sum(row.red for row in applicable)
+        skipped += sum(not row.red and excluded(row) for row in applicable)
+        active = [replace(row, property=property_code(row.property)) for row in applicable
+                  if not row.red and not excluded(row)]
         window_rows, window_drafts, window_activity, window_posted = review_month(
             active, books, index, history, scheduled_postings, known_properties,
-            target, lower, upper, tab, carried, full_month and date_coverage)
+            target, lower, upper, tab, carried, full_month and date_coverage, red_journal_ids)
         posted.extend(window_posted)
         report.extend(window_rows)
         drafts.extend(window_drafts)
@@ -487,7 +511,8 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
         prior = preceding(target)
         months.append([
             f"{target:%Y-%m}", lower, upper, tab,
-            issue or ("Prior month carried forward" if carried else "Current month"),
+            issue or ("No eligible schedule entries" if not window_rows else
+                      "Prior month carried forward" if carried else "Current month"),
             coverage, "Yes" if start <= prior and end >= month_end(prior) else "No",
             matched, len(window_rows) - matched, len(window_drafts) // 2,
         ])
@@ -500,6 +525,7 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
         "Months without a schedule": sum(not item[3] for item in months),
         "Draft entries": len(drafts) // 2,
         "Schedule rows marked DO NOT ENTER": skipped,
+        "Schedule rows excluded by red font": red_skipped,
         "Scope": "Current journal activity is limited to the selected dates; prior activity is the preceding calendar month.",
         "Mortgage": "Verify against the current loan statement and invoice or GL Detail export.",
         "Drafts": "Drafts require a complete calendar month in the review and a register printed after month-end.",
@@ -509,7 +535,7 @@ def run_range(schedule, chart, register, first_date, last_date, allow_rollforwar
 
 
 def review_month(expected, books, index, history, scheduled_postings, known_properties,
-                 target, lower, upper, tab, carried, draft_coverage):
+                 target, lower, upper, tab, carried, draft_coverage, red_journal_ids=frozenset()):
     prior = preceding(target)
     full_month = lower == target and upper == month_end(target)
 
@@ -543,7 +569,7 @@ def review_month(expected, books, index, history, scheduled_postings, known_prop
         last_period = max((period for period in past if period < target), default=None)
         precedent = past.get(last_period, ())
         template = None
-        if len(precedent) == 1 and row.amount:
+        if len(precedent) == 1 and row.amount and precedent[0][0].id not in red_journal_ids:
             entry, line = precedent[0]
             offset = counterpart(entry, line, books)
             if offset and line.net * row.amount > 0 and (
@@ -565,7 +591,9 @@ def review_month(expected, books, index, history, scheduled_postings, known_prop
         elif match:
             entry, line = match[0]
             referenced_rows.add(line.row)
-            if sum(other.net for other in entry.lines) != 0:
+            if entry.id in red_journal_ids:
+                status = "Review other journal activity"
+            elif sum(other.net for other in entry.lines) != 0:
                 status = "Amount found - verify journal balance"
             elif not counterpart(entry, line, books):
                 status = "Amount found - verify offset or split"
@@ -606,15 +634,17 @@ def review_month(expected, books, index, history, scheduled_postings, known_prop
                                books[line.account], memo, amount if line.debit else "",
                                amount if line.credit else "", entry.basis, entry.book, entry.id, tab, row.row])
 
+        visible_current = [(entry, line) for entry, line in current if entry.id not in red_journal_ids]
+        visible_prior = [(entry, line) for entry, line in previous if entry.id not in red_journal_ids]
         report.append([status, row.property, row.account, books.get(row.account, ""), row.amount,
                        proposed_date, row.date, row.memo, row.note, tab, row.row,
-                       len(current), ", ".join(dict.fromkeys(e.id for e, _ in current)),
-                       ", ".join(dict.fromkeys(e.id for e, _ in previous)),
-                       sum((line.net for _, line in current), Decimal(0)),
-                       sum((line.net for _, line in previous), Decimal(0)), f"{target:%Y-%m}"])
+                       len(visible_current), ", ".join(dict.fromkeys(e.id for e, _ in visible_current)),
+                       ", ".join(dict.fromkeys(e.id for e, _ in visible_prior)),
+                       sum((line.net for _, line in visible_current), Decimal(0)),
+                       sum((line.net for _, line in visible_prior), Decimal(0)), f"{target:%Y-%m}"])
 
     activity = [[e.id, e.date, l.property, l.account, l.debit, l.credit, l.memo or e.memo,
                  l.row, "Schedule amount found" if l.row in referenced_rows else "Review against schedule"]
                 for (period, _, code), values in index.items() if period == target and (not expected and not tab or code in watched)
-                for e, l in values if lower <= e.date <= upper]
+                for e, l in values if lower <= e.date <= upper and e.id not in red_journal_ids]
     return report, drafts, activity, posted

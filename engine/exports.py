@@ -4,6 +4,8 @@ from datetime import date
 from io import StringIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from import_workbook import write_import_files
+
 
 REVIEW_FIELDS = [
     "Status", "Property", "Account", "Account Name", "Expected Amount", "Expected Date",
@@ -56,7 +58,7 @@ def to_csv(headers, rows):
     return output.getvalue().encode("utf-8-sig")
 
 
-def save_result(path, result):
+def save_result(path, result, template=None):
     details, rows, drafts, activity, months, posted = result
     summary = list(details.items()) + sorted(Counter(row[0] for row in rows).items())
     exports = {
@@ -72,5 +74,7 @@ def save_result(path, result):
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
         for name, contents in exports.items():
             archive.writestr(name, contents)
+        if drafts and template:
+            write_import_files(archive, drafts, template)
 
 

@@ -22,3 +22,10 @@ The GL account list supplies account names and codes. Trailing P&L and mortgage 
 ## Dependencies
 
 The build bundles Pyodide from the pinned npm package and the pinned openpyxl and et_xmlfile wheels in `vendor/`. The wheels include their license notices. Pyodide is distributed under MPL-2.0 and its corresponding source is available from [Pyodide v0.29.5](https://github.com/pyodide/pyodide/tree/0.29.5). Browser runtime assets are served from the same deployment.
+
+
+### ResMan import files
+
+Upload the blank Journal Entries import template to include the property workbook and separate upload workbooks for each property and posting date. The template has eight columns, from Date to Department. Accounting Basis and Department are left blank. Each upload workbook retains the template's Data tab. The consolidated workbook uses property codes as worksheet names.
+
+Rows with red font in populated entry fields and rows marked DO NOT ENTER are excluded. Dated rows outside the selected month are excluded, and entries without a usable date are available for manual review without a draft. Source notes and period-expiry decisions are left for manual review.

@@ -6,7 +6,8 @@ async function start() {
   const files = [
     "/vendor/et_xmlfile-2.0.0-py3-none-any.whl",
     "/vendor/openpyxl-3.1.5-py2.py3-none-any.whl",
-    "/engine/review.py", "/engine/exports.py", "/engine/browser_review.py"
+    "/engine/review.py", "/engine/exports.py", "/engine/browser_review.py",
+    "/engine/font_colors.py", "/engine/import_workbook.py"
   ];
   await Promise.all(files.map(async url => {
     const response = await fetch(url);
@@ -30,7 +31,8 @@ self.onmessage = async ({ data }) => {
       return;
     }
     const result = engine.review(...data.buffers.map(buffer => new Uint8Array(buffer)),
-      JSON.stringify(data.names), data.start, data.end, data.tab, data.prior);
+      JSON.stringify(data.names), data.start, data.end, data.tab, data.prior,
+      ...(data.template ? [new Uint8Array(data.template)] : []));
     try {
       const [summary, zip] = result.toJs();
       self.postMessage({ id, ...JSON.parse(summary), zip }, [zip.buffer]);

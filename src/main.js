@@ -108,6 +108,11 @@ form.addEventListener("submit", async event => {
     report("Enter a start date and an end date in chronological order.", true);
     return;
   }
+  const templateFile = form.elements.namedItem("template").files[0];
+  if (templateFile && !templateFile.name.toLowerCase().endsWith(".xlsx")) {
+    report("Select a ResMan Journal Entries template in .xlsx format.", true);
+    return;
+  }
   const tab = select.value;
   const prior = form.elements.namedItem("prior").checked;
   clearResults();
@@ -118,8 +123,9 @@ form.addEventListener("submit", async event => {
   report("Reading workbooks and comparing journal activity…");
   try {
     const buffers = await Promise.all(files.map(file => file.arrayBuffer()));
+    const template = templateFile ? await templateFile.arrayBuffer() : null;
     const result = await request({ task: "review", buffers, names: files.map(file => file.name),
-      start, end, tab, prior }, buffers);
+      start, end, tab, prior, template }, template ? [...buffers, template] : buffers);
     const { details, rows, zip, months } = result;
     displayedRows = rows.sort((a, b) => Number(a[6] === matchedStatus) - Number(b[6] === matchedStatus));
     const matched = rows.filter(row => row[6] === matchedStatus).length;
@@ -134,8 +140,12 @@ form.addEventListener("submit", async event => {
         return item;
       }
     ));
-    report(`${start} to ${end} · ${matched} matched · ${rows.length - matched} to review · ${details["Draft entries"]} drafts` +
-      (details["Months without a schedule"] ? ` · ${details["Months without a schedule"]} without schedule coverage` : ""));
+    const summary = rows.length
+      ? `${matched} matched · ${rows.length - matched} to review · ${details["Draft entries"]} drafts`
+      : "No eligible recurring entries found for the selected period";
+    const importStatus = details["Import workbook generated"] ? " · ResMan import files included" :
+      details["Draft entries"] ? " · Attach the ResMan template to generate import files" : "";
+    report(`${start} to ${end} · ${summary}${importStatus}`);
     renderRows();
     downloadUrl = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
     download.href = downloadUrl;
