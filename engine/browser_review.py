@@ -17,7 +17,7 @@ def workbook(data, name):
     return source
 
 
-def review(schedule, chart, file_names, selected_month, reuse_latest=False):
+def review(schedule, chart, file_names, selected_month):
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", selected_month):
         raise ValueError("Select a month.")
     month = date.fromisoformat(selected_month + "-01")
@@ -26,7 +26,7 @@ def review(schedule, chart, file_names, selected_month, reuse_latest=False):
         for data, name in zip((schedule, chart), json.loads(file_names))
     )
     try:
-        result = run_month(*sources, month, reuse_latest)
+        result = run_month(*sources, month)
     except (BadZipFile, InvalidFileException, KeyError) as error:
         raise ValueError("One of the selected files is not a readable .xlsx workbook.") from error
     output = BytesIO()

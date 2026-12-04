@@ -28,7 +28,7 @@ self.onmessage = async ({ data }) => {
   try {
     const review = await (ready ??= start());
     const result = review(...data.buffers.map(buffer => new Uint8Array(buffer)),
-      JSON.stringify(data.names), data.month, data.reuseLatest);
+      JSON.stringify(data.names), data.month);
     try {
       const [summary, zip] = result.toJs();
       self.postMessage({ id, ...JSON.parse(summary), zip }, [zip.buffer]);

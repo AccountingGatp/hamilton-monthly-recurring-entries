@@ -290,7 +290,7 @@ def find_offset(row, labels, property_name):
     return (row.account, offsets[0]) if len(offsets) == 1 else (None, None)
 
 
-def run_month(schedule, chart, month, reuse_latest=False):
+def run_month(schedule, chart, month):
     workbook = load_workbook(schedule, data_only=True, rich_text=True)
     source_month = None
     try:
@@ -298,7 +298,7 @@ def run_month(schedule, chart, month, reuse_latest=False):
         tabs = {sheet.title: list(schedule_rows(sheet, theme, workbook._colors))
                 for sheet in workbook if tab_month(sheet.title) in (None, month)}
         title, expected = schedule_for_month(tabs, month)
-        if not title and reuse_latest:
+        if not title:
             tabs.update({
                 sheet.title: list(schedule_rows(sheet, theme, workbook._colors))
                 for sheet in workbook
