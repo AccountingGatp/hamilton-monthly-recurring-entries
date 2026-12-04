@@ -6,7 +6,7 @@ from import_workbook import write_import_files
 
 REVIEW_FIELDS = [
     "Status", "Property", "Posting Date", "Schedule GL Account", "Amount", "Debit Account",
-    "Credit Account", "Schedule Description", "Schedule Notes", "Schedule Tab", "Schedule Row",
+    "Credit Account", "Schedule Description", "Schedule Notes", "Schedule Tab", "Schedule Row", "Original Schedule Date",
 ]
 
 

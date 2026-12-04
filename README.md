@@ -13,7 +13,7 @@ For a local build, use Node.js 24, run `npm ci` and `npm run build`, and serve t
 
 ## Usage
 
-Upload the Recurring Entries Schedule and GL Account List, then choose the posting month. The app uses the built-in blank ResMan import layout. It generates one worksheet per property and separate upload files by property and posting date. Red-font entries and explicit DO NOT ENTER rows are excluded. A row needs a posting date in the selected month and a supported debit and credit pair. Explicit Debit Account and Credit Account columns can supply the pair for other recurring entries. Review ambiguous accounts, comments, period expiry and existing ResMan postings before importing.
+Upload the Recurring Entries Schedule and GL Account List, then choose the posting month. The app uses the built-in blank ResMan import layout. It generates one worksheet per property and separate upload files by property and posting date. Red-font entries and explicit DO NOT ENTER rows are excluded. A row needs a posting date in the selected month and a supported debit and credit pair. If the selected month has no schedule, the reuse option can use the latest earlier dated schedule. The export identifies that source and dates drafts in the selected month, preserving month-end dates. Confirm the source amounts and expiry before importing. Explicit Debit Account and Credit Account columns can supply the pair for other recurring entries. Review ambiguous accounts, comments, period expiry and existing ResMan postings before importing.
 
 ## Dependencies
 

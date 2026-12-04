@@ -233,6 +233,31 @@ def schedule_for_month(tabs, month):
     return title, [row for row in tabs[title] if not row.date or month_start(row.date) == month]
 
 
+def earlier_schedule(tabs, posting_month):
+    periods = set()
+    for title, rows in tabs.items():
+        named_period = tab_month(title)
+        named_month = month_name(title.strip())
+        for row in rows:
+            if row.date:
+                period = month_start(row.date)
+                if (period < posting_month and named_period in (None, period)
+                        and named_month in (None, period.month)):
+                    periods.add(period)
+    if not periods:
+        return "", [], None
+    source_month = max(periods)
+    title, rows = schedule_for_month(tabs, source_month)
+    return title, [row for row in rows if row.date], source_month
+
+
+def roll_posting_date(source, target):
+    source_last = calendar.monthrange(source.year, source.month)[1]
+    target_last = calendar.monthrange(target.year, target.month)[1]
+    day = target_last if source.day == source_last else min(source.day, target_last)
+    return target.replace(day=day)
+
+
 def property_code(value):
     return "JMBGROUP" if value == "JMB" else PROPERTY_LABELS.get(value.lower(), value)
 
@@ -265,23 +290,38 @@ def find_offset(row, labels, property_name):
     return (row.account, offsets[0]) if len(offsets) == 1 else (None, None)
 
 
-def run_month(schedule, chart, month):
+def run_month(schedule, chart, month, reuse_latest=False):
     workbook = load_workbook(schedule, data_only=True, rich_text=True)
+    source_month = None
     try:
         theme = theme_colors(workbook)
         tabs = {sheet.title: list(schedule_rows(sheet, theme, workbook._colors))
                 for sheet in workbook if tab_month(sheet.title) in (None, month)}
+        title, expected = schedule_for_month(tabs, month)
+        if not title and reuse_latest:
+            tabs.update({
+                sheet.title: list(schedule_rows(sheet, theme, workbook._colors))
+                for sheet in workbook
+                if sheet.title not in tabs and tab_month(sheet.title) < month
+            })
+            title, expected, source_month = earlier_schedule(tabs, month)
     finally:
         workbook.close()
-    title, expected = schedule_for_month(tabs, month)
     books = read_chart(chart)
     labels = account_labels(books)
     active = [row for row in expected if not row.red and not excluded(row)]
-    duplicates = Counter((property_code(row.property), row.date, row.account,
-                          row.debit_account, row.credit_account, row.amount) for row in active)
+    def posting_date_for(row):
+        return roll_posting_date(row.date, month) if source_month else row.date
+
+    def duplicate_key(row):
+        return (property_code(row.property), posting_date_for(row), row.account,
+                row.debit_account, row.credit_account, row.amount)
+
+    duplicates = Counter(map(duplicate_key, active))
     report, drafts = [], []
     for row in active:
         property_name = property_code(row.property)
+        posting_date = posting_date_for(row)
         debit, credit = find_offset(row, labels, property_name)
         if row.date is None:
             status = "Review missing posting date"
@@ -289,8 +329,7 @@ def run_month(schedule, chart, month):
             status = "Review missing property"
         elif row.amount is None or row.amount <= 0:
             status = "Review scheduled amount"
-        elif duplicates[property_name, row.date, row.account,
-                        row.debit_account, row.credit_account, row.amount] > 1:
+        elif duplicates[duplicate_key(row)] > 1:
             status = "Review duplicate schedule rows"
         elif not debit or not credit:
             status = "Review debit and credit mapping"
@@ -301,15 +340,16 @@ def run_month(schedule, chart, month):
             memo = f"{calendar.month_name[month.month]} {month.year} - {books[debit]}"
             journal_id = f"{month:%Y%m}-{row.row}"
             for code, amount_dr, amount_cr in ((debit, row.amount, ""), (credit, "", row.amount)):
-                drafts.append([journal_id, row.date, property_name, code, books[code], memo,
+                drafts.append([journal_id, posting_date, property_name, code, books[code], memo,
                                amount_dr, amount_cr, "", "Default", title, row.row])
 
-        report.append([status, property_name, row.date, row.account, row.amount, debit,
-                       credit, row.memo, row.note, title, row.row])
+        report.append([status, property_name, posting_date, row.account, row.amount, debit,
+                       credit, row.memo, row.note, title, row.row, row.date])
 
     details = {
         "Selected month": f"{month:%Y-%m}",
         "Schedule tab": title,
+        "Schedule month reused": f"{source_month:%Y-%m}" if source_month else "",
         "Schedule rows excluded by red font": sum(row.red for row in expected),
         "Schedule rows marked DO NOT ENTER": sum(not row.red and excluded(row) for row in expected),
         "Draft entries": len(drafts) // 2,

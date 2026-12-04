@@ -91,6 +91,7 @@ form.addEventListener("submit", async event => {
     report("Select a posting month.", true);
     return;
   }
+  const reuseLatest = form.elements.namedItem("reuse-latest").checked;
   clearResults();
   running = true;
   const controls = [...form.querySelectorAll("input, select, button")];
@@ -100,17 +101,21 @@ form.addEventListener("submit", async event => {
   try {
     const buffers = await Promise.all(files.map(file => file.arrayBuffer()));
     const { details, rows, zip } = await request(
-      { buffers, names: files.map(file => file.name), month }, buffers);
+      { buffers, names: files.map(file => file.name), month, reuseLatest }, buffers);
     displayedRows = rows.sort((a, b) => Number(a[5] === draftedStatus) - Number(b[5] === draftedStatus));
     results.hidden = rows.length === 0;
     exceptions.checked = false;
-    document.querySelector("#source").textContent = details["Schedule tab"]
-      ? `Schedule tab: ${details["Schedule tab"]}. Check for existing postings before import.`
-      : "";
+    const reused = details["Schedule month reused"];
+    document.querySelector("#source").textContent = reused
+      ? `Schedule reused: ${details["Schedule tab"]} (${reused}). Confirm amounts, period expiry and existing postings before importing.`
+      : `Schedule tab: ${details["Schedule tab"]}. Check for existing postings before import.`;
     const drafts = details["Draft entries"];
     const review = details["Rows requiring review"];
     const summary = drafts ? `${drafts} draft entries generated` : "No eligible entries to generate";
-    report(`${month} · ${summary}${review ? ` · ${review} to review` : ""}`);
+    const missing = !details["Schedule tab"] && (reuseLatest
+      ? "No dated schedule found for this month or an earlier month."
+      : "No schedule found for this month. Add its schedule or enable reuse of the latest earlier schedule.");
+    report(missing || `${month} · ${summary}${reused ? ` · Reused ${reused}` : ""}${review ? ` · ${review} to review` : ""}`);
     if (!rows.length) return;
     renderRows();
     downloadUrl = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
